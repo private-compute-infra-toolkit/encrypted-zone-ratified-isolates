@@ -121,6 +121,10 @@ message AllowedMetric {
   // The type of the metric being defined.
   MetricType type = 2;
   reserved 3;
+
+  // The list of attributes that are allowed for this metric.
+  // If this list is empty, then all attributes are filtered out.
+  repeated string allowed_attributes = 4;
 }
 
 // Describes a service implemented in the binary, to run as an EZ Isolate.
@@ -168,9 +172,27 @@ message EzBackendDependency {
   // (i.e., outside the encrypted zone) endpoints. For other route types, this
   // field is optional.
   RouteType route_type = 4;
+
+  // Optional logical label identifying the target endpoint for outbound
+  // routing (e.g., for ROUTE_TYPE_REMOTE or ROUTE_TYPE_EXTERNAL calls).
+  // Must be 2 to 63 characters of [a-z0-9-] starting and ending with
+  // [a-z0-9]. All entries for the same destination service within a manifest
+  // must declare the same target_label (at most one label per destination
+  // service). When set, the Enforcer attaches this label to validated
+  // outbound requests for this dependency; the Isolate and SDK do not need to
+  // supply it at call time.
+  string target_label = 7;
+
   // TODO: Add additional metadata describing the expected interaction types,
   // e.g., load balancing strategies, streaming or not, chaffing related
   // knobs, etc.
+}
+
+// EzBackendDependencies wraps a list of backend dependencies.
+// This is used to serialize the dependencies as a top-level textproto.
+message EzBackendDependencies {
+  // The list of backend dependencies.
+  repeated EzBackendDependency ez_backend_dependencies = 1;
 }
 
 // TODO: Implement this manifest type
@@ -194,6 +216,8 @@ message IsolateRuntimeConfig {
   repeated string environment_variables = 4;
   // Override /etc/hosts file inside the container for routing.
   string etc_hosts = 5;
+  // Disambiguate when multiple isolates share the same binary
+  string isolate_name = 6;
 }
 
 message IsolateRuntimeConfigs {

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::backend_dependencies::BackendDependencies;
 use crate::retry::retry_bridge_rpc;
 use enforcer_proto::enforcer::v1::isolate_ez_bridge_client::IsolateEzBridgeClient;
 use enforcer_proto::enforcer::v1::{
@@ -39,6 +40,7 @@ static CLIENT_UDS_PATH: Lazy<String> = Lazy::new(|| {
 #[derive(Debug)]
 pub struct IsolateEzBridgeSdkClient {
     client: IsolateEzBridgeClient<Channel>,
+    manifest_v2_routes: Option<BackendDependencies>,
 }
 
 impl IsolateEzBridgeSdkClient {
@@ -51,6 +53,7 @@ impl IsolateEzBridgeSdkClient {
     ///
     /// Returns a `Result` containing the new `IsolateEzBridgeSdkClient` or an error if the connection fails.
     pub async fn new() -> Result<Self, Box<dyn Error>> {
+        let manifest_v2_routes = BackendDependencies::new()?;
         let socket_path = CLIENT_UDS_PATH.as_str();
         let uds_uri = format!("http://localhost/{}", socket_path);
 
@@ -66,7 +69,12 @@ impl IsolateEzBridgeSdkClient {
             .await?;
         log::info!("Connected client to Isolate EZ Bridge at {}", socket_path);
 
-        Ok(Self { client: IsolateEzBridgeClient::new(channel) })
+        Ok(Self { client: IsolateEzBridgeClient::new(channel), manifest_v2_routes })
+    }
+
+    /// Returns parsed Manifest v2 backend routes when `EZ_USE_MANIFEST_V2=true`, or `None` in v1.
+    pub(crate) fn manifest_v2_routes(&self) -> Option<&BackendDependencies> {
+        self.manifest_v2_routes.as_ref()
     }
 
     /// Performs a unary RPC call to the Enforcer.

@@ -162,8 +162,9 @@ async fn connect_tls(
 ) -> Result<Channel> {
     log::info!("Attempting to connect to gRPC service (TLS) at {}...", address);
 
-    let retry_strategy = ExponentialBackoff::from_millis(initial_delay_ms)
-        .factor(retry_multiplier)
+    // TokioRetry's ExponentialBackoff arguments swap the from and factor usage.
+    let retry_strategy = ExponentialBackoff::from_millis(retry_multiplier)
+        .factor(initial_delay_ms)
         .take(retry_count);
 
     let channel = if let Some(path) = address.strip_prefix("unix:") {

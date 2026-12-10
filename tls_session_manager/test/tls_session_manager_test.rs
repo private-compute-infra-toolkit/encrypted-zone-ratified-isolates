@@ -175,7 +175,7 @@ fn find_test_file(filename: &str) -> String {
     let paths = [
         format!("oak_session/tls/testing/{}", filename),
         format!("external/oak/oak_session/tls/testing/{}", filename),
-        format!("external/oak~/oak_session/tls/testing/{}", filename),
+        format!("external/oak+/oak_session/tls/testing/{}", filename),
         format!("../oak_session/tls/testing/{}", filename),
     ];
     for p in &paths {
@@ -185,11 +185,11 @@ fn find_test_file(filename: &str) -> String {
     }
     if let Ok(runfiles_dir) = std::env::var("RUNFILES_DIR") {
         let p =
-            format!("{}/_main/external/oak~/oak_session/tls/testing/{}", runfiles_dir, filename);
+            format!("{}/_main/external/oak+/oak_session/tls/testing/{}", runfiles_dir, filename);
         if std::path::Path::new(&p).exists() {
             return p;
         }
-        let p = format!("{}/oak/oak_session/tls/testing/{}", runfiles_dir, filename);
+        let p = format!("{}/oak+/oak_session/tls/testing/{}", runfiles_dir, filename);
         if std::path::Path::new(&p).exists() {
             return p;
         }

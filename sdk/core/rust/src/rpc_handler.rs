@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::backend_dependencies::IsolateDestination;
 use crate::isolate_ez_bridge_client::IsolateEzBridgeSdkClient;
 use crate::shm_slab_pool::EzShmSlabPool;
 use crate::{GrpcClientRequestStream, PinBoxGrpcResponseStream};
@@ -57,7 +58,9 @@ impl RpcHandler {
     /// # Arguments
     ///
     /// * `client` - The shared `IsolateEzBridgeSdkClient` used to communicate with the bridge.
-    /// * `operator_domain` - The domain of the service running in the isolate.
+    /// * `operator_domain` - The domain of the service running in the isolate. Ignored under
+    ///   Manifest v2 routing, where destination metadata is resolved from
+    ///   `EZ_BACKEND_DEPENDENCIES` by `service_name`.
     /// * `service_name` - The name of the service running in the isolate.
     /// * `request_scope` - The data scope to use for requests.
     pub fn new(
@@ -77,6 +80,16 @@ impl RpcHandler {
         Self { client, operator_domain, service_name, request_scope, shm_pool }
     }
 
+    fn resolve_destination(&self) -> Result<IsolateDestination, Status> {
+        match self.client.manifest_v2_routes() {
+            Some(routes) => routes.resolve(&self.service_name).cloned(),
+            None => Ok(IsolateDestination {
+                operator_domain: self.operator_domain.clone(),
+                ..Default::default()
+            }),
+        }
+    }
+
     async fn create_invoke_ez_request(
         &self,
         ipc_message_id: u64,
@@ -84,6 +97,7 @@ impl RpcHandler {
         request_bytes: Vec<u8>,
         metadata_headers: HashMap<String, String>,
         forwarded_metadata: Option<&ForwardedControlPlaneMetadata>,
+        destination: IsolateDestination,
     ) -> InvokeEzRequest {
         let mut delivery_method = None;
         if let Some(shm_pool) = &self.shm_pool {
@@ -106,7 +120,11 @@ impl RpcHandler {
             control_plane_metadata: Some(ControlPlaneMetadata {
                 ipc_message_id,
                 requester_is_local: true,
-                destination_operator_domain: self.operator_domain.clone(),
+                destination_operator_domain: destination.operator_domain,
+                // Left empty in Manifest v1 (Enforcer routes via (operator_domain, service_name)
+                // fallback).
+                destination_publisher_id: destination.publisher_id,
+                destination_isolate_name: destination.isolate_name,
                 destination_service_name: self.service_name.clone(),
                 destination_method_name: method_name,
                 metadata_headers,
@@ -198,6 +216,7 @@ impl RpcHandler {
         request_bytes: Vec<u8>,
         forwarded_metadata: Option<&ForwardedControlPlaneMetadata>,
     ) -> Result<InvokeEzResponse, Status> {
+        let destination = self.resolve_destination()?;
         let ipc_message_id = rand::random::<u64>();
         let metadata_headers = crate::telemetry::traces::get_trace_context();
 
@@ -208,6 +227,7 @@ impl RpcHandler {
                 request_bytes,
                 metadata_headers,
                 forwarded_metadata,
+                destination,
             )
             .await;
 
@@ -283,6 +303,7 @@ impl RpcHandler {
         >,
         Status,
     > {
+        let destination = self.resolve_destination()?;
         let this = self.clone();
         let method_name = method_name.to_string();
         let ipc_message_id = rand::random::<u64>();
@@ -299,6 +320,7 @@ impl RpcHandler {
             let method_name = method_name.clone();
             let metadata_headers = metadata_headers.clone();
             let forwarded_metadata = forwarded_metadata.clone();
+            let destination = destination.clone();
             async move {
                 this.create_invoke_ez_request(
                     ipc_message_id,
@@ -306,6 +328,7 @@ impl RpcHandler {
                     request_bytes,
                     metadata_headers,
                     forwarded_metadata.as_deref(),
+                    destination,
                 )
                 .await
             }

@@ -710,6 +710,290 @@ async fn test_rpc_handler_propagates_request_metadata_and_extensions() {
     harness.stop().await.expect("Test harness should stop");
 }
 
+struct ScopedEnvVar {
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl ScopedEnvVar {
+    fn set(key: &'static str, value: &str) -> Self {
+        let previous = env::var_os(key);
+        env::set_var(key, value);
+        Self { key, previous }
+    }
+
+    fn unset(key: &'static str) -> Self {
+        let previous = env::var_os(key);
+        env::remove_var(key);
+        Self { key, previous }
+    }
+}
+
+impl Drop for ScopedEnvVar {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => env::set_var(self.key, value),
+            None => env::remove_var(self.key),
+        }
+    }
+}
+
+async fn call_unary_and_capture_metadata(
+    harness: &TestHarness,
+    target: &str,
+    service: &str,
+    method: &str,
+) -> Result<ControlPlaneMetadata, Status> {
+    let handler = RpcHandler::new(
+        harness.client.clone(),
+        target.to_string(),
+        service.to_string(),
+        DataScopeType::UserPrivate,
+    );
+    let _ = handler
+        .isolate_rpc_call::<TestMessage, TestMessage>(
+            method,
+            TestMessage { field1: "k".to_string(), field2: "v".to_string() },
+        )
+        .await?;
+    Ok(harness
+        .mock_enforcer_server
+        .last_received_request()
+        .await
+        .expect("Mock server should capture request")
+        .control_plane_metadata
+        .expect("ControlPlaneMetadata should be present"))
+}
+
+#[tokio::test]
+async fn test_manifest_v2_unary_internal_route() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set(
+        "EZ_BACKEND_DEPENDENCIES",
+        r#"ez_backend_dependencies:[{publisher_id:"backend_pub",isolate_name:"backend_iso",service_name:"test_service",method_name:"unary",route_type:ROUTE_TYPE_INTERNAL}]"#,
+    );
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let meta = call_unary_and_capture_metadata(&harness, "backend_iso", "test_service", "unary")
+        .await
+        .expect("Internal unary call should succeed");
+    assert_eq!(meta.destination_operator_domain, "");
+    assert_eq!(meta.destination_isolate_name, "backend_iso");
+    assert_eq!(meta.destination_publisher_id, "backend_pub");
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_streaming_internal_route() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set(
+        "EZ_BACKEND_DEPENDENCIES",
+        r#"ez_backend_dependencies:[{publisher_id:"backend_pub",isolate_name:"backend_iso",service_name:"test_service",method_name:"stream",route_type:ROUTE_TYPE_INTERNAL}]"#,
+    );
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let handler = RpcHandler::new(
+        harness.client.clone(),
+        "backend_iso".to_string(),
+        "test_service".to_string(),
+        DataScopeType::UserPrivate,
+    );
+    let req = Request::new(tokio_stream::iter(vec![TestMessage {
+        field1: "k".to_string(),
+        field2: "v".to_string(),
+    }]));
+    let mut responses = handler
+        .stream_isolate_rpc_call::<TestMessage, TestMessage>("stream", req)
+        .await
+        .expect("Internal stream call should succeed")
+        .into_inner();
+    while let Some(resp) = responses.next().await {
+        resp.expect("Stream response should succeed");
+    }
+
+    let meta = harness
+        .mock_enforcer_server
+        .last_received_request()
+        .await
+        .expect("Mock server should capture stream request")
+        .control_plane_metadata
+        .expect("ControlPlaneMetadata should be present");
+    assert_eq!(meta.destination_operator_domain, "");
+    assert_eq!(meta.destination_isolate_name, "backend_iso");
+    assert_eq!(meta.destination_publisher_id, "backend_pub");
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_remote_route() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set(
+        "EZ_BACKEND_DEPENDENCIES",
+        r#"ez_backend_dependencies:[{operator_domain:"peer_domain",publisher_id:"remote_pub",isolate_name:"remote_iso",service_name:"remote_service",method_name:"call",route_type:ROUTE_TYPE_REMOTE}]"#,
+    );
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let meta = call_unary_and_capture_metadata(&harness, "remote_iso", "remote_service", "call")
+        .await
+        .expect("Remote call should succeed");
+    assert_eq!(meta.destination_operator_domain, "peer_domain");
+    assert_eq!(meta.destination_isolate_name, "remote_iso");
+    assert_eq!(meta.destination_publisher_id, "remote_pub");
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_external_route() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set(
+        "EZ_BACKEND_DEPENDENCIES",
+        r#"ez_backend_dependencies:[{operator_domain:"external_domain",service_name:"external_service",method_name:"call",route_type:ROUTE_TYPE_EXTERNAL}]"#,
+    );
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let meta =
+        call_unary_and_capture_metadata(&harness, "external_domain", "external_service", "call")
+            .await
+            .expect("External call should succeed");
+    assert_eq!(meta.destination_operator_domain, "external_domain");
+    assert_eq!(meta.destination_isolate_name, "");
+    assert_eq!(meta.destination_publisher_id, "");
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_empty_service_name_is_skipped() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set(
+        "EZ_BACKEND_DEPENDENCIES",
+        r#"ez_backend_dependencies:[{operator_domain:"thick/avs-proxy",service_name:"",method_name:"",route_type:ROUTE_TYPE_EXTERNAL}]"#,
+    );
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let err = call_unary_and_capture_metadata(&harness, "thick/avs-proxy", "", "")
+        .await
+        .expect_err("Empty service_name entry should not be indexed");
+    assert_eq!(err.code(), Code::FailedPrecondition);
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_duplicate_service_uses_first_entry() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set(
+        "EZ_BACKEND_DEPENDENCIES",
+        r#"ez_backend_dependencies:[
+            {publisher_id:"pub_a",isolate_name:"iso_a",service_name:"shared_service",method_name:"m1",route_type:ROUTE_TYPE_INTERNAL},
+            {publisher_id:"pub_b",isolate_name:"iso_b",service_name:"shared_service",method_name:"m2",route_type:ROUTE_TYPE_INTERNAL}
+        ]"#,
+    );
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let meta = call_unary_and_capture_metadata(&harness, "EZ_Trusted", "shared_service", "m1")
+        .await
+        .expect("Call should resolve to first entry for service_name");
+    assert_eq!(meta.destination_isolate_name, "iso_a");
+    assert_eq!(meta.destination_publisher_id, "pub_a");
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_undeclared_unary_fails_precondition() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set(
+        "EZ_BACKEND_DEPENDENCIES",
+        r#"ez_backend_dependencies:[{publisher_id:"pub_a",isolate_name:"iso_a",service_name:"declared_service",method_name:"call",route_type:ROUTE_TYPE_INTERNAL}]"#,
+    );
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let err =
+        call_unary_and_capture_metadata(&harness, "unknown_iso", "undeclared_service", "call")
+            .await
+            .expect_err("Undeclared unary call should fail");
+    assert_eq!(err.code(), Code::FailedPrecondition);
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_undeclared_stream_fails_precondition() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set(
+        "EZ_BACKEND_DEPENDENCIES",
+        r#"ez_backend_dependencies:[{publisher_id:"pub_a",isolate_name:"iso_a",service_name:"declared_service",method_name:"call",route_type:ROUTE_TYPE_INTERNAL}]"#,
+    );
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let handler = RpcHandler::new(
+        harness.client.clone(),
+        "unknown_iso".to_string(),
+        "undeclared_service".to_string(),
+        DataScopeType::UserPrivate,
+    );
+    let req = Request::new(tokio_stream::iter(vec![TestMessage {
+        field1: "k".to_string(),
+        field2: "v".to_string(),
+    }]));
+    let err = handler
+        .stream_isolate_rpc_call::<TestMessage, TestMessage>("call", req)
+        .await
+        .err()
+        .expect("Undeclared stream call should fail");
+    assert_eq!(err.code(), Code::FailedPrecondition);
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_unset_deps_fails_precondition() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::unset("EZ_BACKEND_DEPENDENCIES");
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let err = call_unary_and_capture_metadata(&harness, "backend_iso", "test_service", "call")
+        .await
+        .expect_err("Call without declared dependencies should fail");
+    assert_eq!(err.code(), Code::FailedPrecondition);
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
+#[tokio::test]
+async fn test_manifest_v2_invalid_deps_textproto_fails_init() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "true");
+    let _deps = ScopedEnvVar::set("EZ_BACKEND_DEPENDENCIES", "not { valid textproto");
+
+    let err = IsolateEzBridgeSdkClient::new()
+        .await
+        .expect_err("Malformed EZ_BACKEND_DEPENDENCIES should fail client init");
+    assert!(
+        err.to_string().contains("EZ_BACKEND_DEPENDENCIES"),
+        "expected EZ_BACKEND_DEPENDENCIES parse error, got: {err:#}"
+    );
+}
+
+#[tokio::test]
+async fn test_manifest_v2_disabled_preserves_v1_routing() {
+    let _v2 = ScopedEnvVar::set("EZ_USE_MANIFEST_V2", "false");
+    let _deps = ScopedEnvVar::set("EZ_BACKEND_DEPENDENCIES", "not { valid textproto");
+    let harness = TestHarness::start().await.expect("Test harness should start");
+
+    let meta = call_unary_and_capture_metadata(&harness, "v1_domain", "test_service", "call")
+        .await
+        .expect("Manifest v1 call should succeed");
+    assert_eq!(meta.destination_operator_domain, "v1_domain");
+    assert_eq!(meta.destination_isolate_name, "");
+    assert_eq!(meta.destination_publisher_id, "");
+
+    harness.stop().await.expect("Test harness should stop");
+}
+
 struct ChainingIsolateRpcService {
     rpc_handler: RpcHandler,
     barrier: Option<Arc<tokio::sync::Barrier>>,

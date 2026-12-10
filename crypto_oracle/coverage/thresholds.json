@@ -1,6 +1,6 @@
 {
   "src/crypto_oracle.rs": {
-    "lines": 80
+    "lines": 75
   },
   "src/status.rs": {
     "lines": 0

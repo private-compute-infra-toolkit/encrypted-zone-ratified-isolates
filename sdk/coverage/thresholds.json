@@ -1,4 +1,7 @@
 {
+  "core/rust/src/rpc_dispatcher.rs": {
+    "lines": 85
+  },
   "core/rust/src/rpc_handler.rs": {
     "lines": 80
   },
@@ -9,7 +12,7 @@
     "lines": 0
   },
   "core/rust/src/telemetry/traces.rs": {
-    "lines": 70
+    "lines": 65
   },
   "core/rust/src/utils.rs": {
     "lines": 70

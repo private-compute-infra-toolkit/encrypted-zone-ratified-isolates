@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod backend_dependencies;
 mod isolate_ez_bridge_client;
 mod isolate_server;
 pub mod logging;

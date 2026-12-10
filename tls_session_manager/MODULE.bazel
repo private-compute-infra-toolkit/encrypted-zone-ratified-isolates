@@ -19,15 +19,15 @@ module(
     version = "0.0.0",
 )
 
-bazel_dep(name = "protobuf", version = "33.4", repo_name = "com_google_protobuf")
+bazel_dep(name = "protobuf", version = "35.1", repo_name = "com_google_protobuf")
 bazel_dep(name = "rules_buf", version = "0.5.2")
-bazel_dep(name = "rules_oci", version = "2.2.7")
+bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "rules_pkg", version = "1.2.0")
 bazel_dep(name = "rules_proto", version = "7.1.0")
-bazel_dep(name = "rules_python", version = "1.9.0")
+bazel_dep(name = "rules_python", version = "2.0.2")
 bazel_dep(name = "rules_rust", version = "0.70.0")
 bazel_dep(name = "rules_rust_prost", version = "0.70.0")
-bazel_dep(name = "toolchains_llvm_bootstrapped", version = "0.2.4")
+bazel_dep(name = "toolchains_llvm_bootstrapped", version = "0.5.9")
 bazel_dep(name = "boringssl", version = "0.20260413.0")
 bazel_dep(name = "sdk-patches", version = "0.0.0")
 local_path_override(
@@ -36,9 +36,9 @@ local_path_override(
 )
 
 # Oak
-bazel_dep(name = "aspect_bazel_lib", version = "2.21.2")
-bazel_dep(name = "grpc", version = "1.78.0", repo_name = "com_github_grpc_grpc")
-bazel_dep(name = "grpc-java", version = "1.75.0", repo_name = "io_grpc_grpc_java")
+bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
+bazel_dep(name = "grpc", version = "1.84.4", repo_name = "com_github_grpc_grpc")
+bazel_dep(name = "grpc-java", version = "1.84.0", repo_name = "io_grpc_grpc_java")
 bazel_dep(name = "abseil-cpp", version = "20260107.1", repo_name = "com_google_absl")
 
 # SDK from submodule
@@ -70,7 +70,7 @@ use_repo(acr, "oak_crates_index")
 
 # Configure hermetic C++ toolchain
 register_toolchains(
-    "@toolchains_llvm_bootstrapped//toolchain:linux_amd64",
+    "@toolchains_llvm_bootstrapped//toolchain:all",
 )
 
 # Configure Rust toolchain
@@ -78,7 +78,7 @@ register_toolchains(
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(
     edition = "2021",
-    versions = ["1.85.0"],
+    versions = ["1.91.1"],
 )
 use_repo(rust, "rust_toolchains")
 
@@ -100,13 +100,7 @@ crate.spec(
     version = "4.5.53",
 )
 crate.from_specs(name = "tsm_crates")
-use_repo(crate, "crates", "tsm_crates")
-
-single_version_override(
-    module_name = "grpc",
-    patches = ["//patches:grpc_python_versions.patch"],
-    version = "1.78.0",
-)
+use_repo(crate, "tsm_crates", crates = "sdk_crates")
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(

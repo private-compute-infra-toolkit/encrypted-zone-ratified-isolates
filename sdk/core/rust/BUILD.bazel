@@ -14,6 +14,20 @@
 
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_proc_macro", "rust_test")
 
+# Separate target so generated compile_data does not trigger rules_rust source
+# symlinking into bazel-out on :core, which hides core/rust/src/*.rs from LCOV.
+rust_library(
+    name = "manifest_descriptor",
+    srcs = ["manifest_descriptor.rs"],
+    compile_data = [
+        "//enforcer/v1:manifest_descriptor_set",
+    ],
+    crate_name = "manifest_descriptor",
+    rustc_env = {
+        "MANIFEST_DESCRIPTOR_SET_PATH": "$(execpath //enforcer/v1:manifest_descriptor_set)",
+    },
+)
+
 rust_library(
     name = "core",
     srcs = glob(["src/**/*.rs"]),
@@ -24,7 +38,9 @@ rust_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":manifest_descriptor",
         "//enforcer/v1:enforcer_rust",
+        "//enforcer/v1:manifest_rust",
         "//enforcer/v1:payload_rust",
         "@crates//:anyhow",
         "@crates//:async-stream",
@@ -39,6 +55,7 @@ rust_library(
         "@crates//:opentelemetry-otlp",
         "@crates//:opentelemetry_sdk",
         "@crates//:prost",
+        "@crates//:prost-reflect",
         "@crates//:rand",
         "@crates//:thiserror",
         "@crates//:tokio",
@@ -142,6 +159,24 @@ rust_test(
         "@crates//:tempfile",
         "@crates//:tokio",
         "@crates//:tracing",
+    ],
+)
+
+rust_test(
+    name = "grpc_connector_test",
+    size = "small",
+    srcs = ["test/telemetry/grpc_connector_test.rs"],
+    deps = [
+        ":core",
+        ":test_utils",
+        "//enforcer/v1:enforcer_rust",
+        "@crates//:anyhow",
+        "@crates//:boring",
+        "@crates//:tempfile",
+        "@crates//:tokio",
+        "@crates//:tokio-boring",
+        "@crates//:tokio-stream",
+        "@crates//:tonic",
     ],
 )
 

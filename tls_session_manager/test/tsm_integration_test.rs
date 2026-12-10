@@ -951,7 +951,7 @@ impl TestHarness {
 /// Utility function to robustly resolve paths of pre-shared test keys in Bazel runfiles or local directories.
 fn find_test_file(filename: &str) -> String {
     let r = runfiles::Runfiles::create().expect("Failed to initialize Runfiles");
-    let path = format!("oak~/oak_session/tls/testing/{}", filename);
+    let path = format!("oak+/oak_session/tls/testing/{}", filename);
     if let Some(resolved) = r.rlocation(&path).filter(|p| p.exists()) {
         return resolved.to_string_lossy().into_owned();
     }

@@ -15,8 +15,8 @@
 use anyhow::Result;
 use oak_proto_rust::oak::attestation::v1::{
     Claim, ClaimReferenceValue, Endorsement, EndorsementReferenceValue, KeyType, PesReferenceValue,
-    Signature, SignedEndorsement, TLogReferenceValues, VerifyingKey, VerifyingKeySet, endorsement,
-    t_log_reference_values,
+    Signature, SignedEndorsement, SkipVerification, TLogReferenceValues, TsaReferenceValue,
+    VerifyingKey, VerifyingKeySet, endorsement, t_log_reference_values, tsa_reference_value,
 };
 use oak_time::Clock;
 use setup_isolate_proto::setup_isolate::v1::{
@@ -220,7 +220,9 @@ fn verify_pes_endorsement_internal(
             strategy: Some(t_log_reference_values::Strategy::All(())),
             pes: Some(PesReferenceValue {
                 key_set: Some(pes_root_key_set),
-                ..Default::default()
+                tsa: Some(TsaReferenceValue {
+                    r#type: Some(tsa_reference_value::Type::Skip(SkipVerification {})),
+                }),
             }),
             ..Default::default()
         }),

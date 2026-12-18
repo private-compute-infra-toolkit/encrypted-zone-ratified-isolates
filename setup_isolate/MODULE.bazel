@@ -59,9 +59,9 @@ local_path_override(
 bazel_dep(name = "oak", version = "0.0.0")
 archive_override(
     module_name = "oak",
-    integrity = "sha256-teCOZTwU4b4HmduYfPpHiFMlpZzTRIh0vD7f576i+6Y=",
-    strip_prefix = "oak-e25b00feedd91aaa12133bd34257b9305c5dfc8a",
-    urls = ["https://github.com/project-oak/oak/archive/e25b00feedd91aaa12133bd34257b9305c5dfc8a.tar.gz"],
+    integrity = "sha256-ogCp+E6eqHhP0WjEUuv9Dg06IMJB0M/fNnTP2xV9ROg=",
+    strip_prefix = "oak-f07cdb50315cbb3dff7dd4b0e6b9505f425bf42e",
+    urls = ["https://github.com/project-oak/oak/archive/f07cdb50315cbb3dff7dd4b0e6b9505f425bf42e.tar.gz"],
 )
 
 acr = use_extension("@oak//bazel/crates:extensions.bzl", "aliased_crates_repository")

@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## 0.26.0 (2026-12-22)
+
+
+### Setup Isolate
+
+* **setup_isolate:** Accept fallback bridge for the chain's top signer
+
 ## 0.25.0 (2026-12-18)
 
 

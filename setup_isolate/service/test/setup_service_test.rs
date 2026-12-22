@@ -19,6 +19,10 @@ mod pki_fixtures;
 
 use std::sync::Arc;
 
+use boring::{
+    stack::Stack,
+    x509::{X509, X509StoreContext, store::X509StoreBuilder},
+};
 use mock_bridge::{build_service_with_handler, take_recorded_requests};
 use pki_fixtures::{
     FALLBACK_SPIFFE_URI, TEST_SPIFFE_URI, active_window, expired_window, future_window, issue_leaf,
@@ -446,114 +450,125 @@ async fn test_fetch_mtls_rotated_trust_anchors_straggler_and_rejections() {
 }
 
 #[tokio::test]
-async fn test_fetch_mtls_fallback_bridge_scoping_rotation_and_rejections() {
-    let act = active_window();
-    let (r1, r2, fb_root) = (
-        make_root_ca("Gen1", act),
-        make_root_ca("Gen2", act),
-        make_root_ca("FbRoot", act),
+async fn test_fetch_mtls_fallback_bridge_scoping() {
+    let pki = bridge_pki();
+    let resp = attested_response(
+        pki.bundle(&pki.leaf, &pki.sub2),
+        mk_fb(&pki.fb_root, pki.br_r2.clone(), vec![]),
     );
-    let (sub1, sub2) = (make_sub_ca("Sub1", &r1, act), make_sub_ca("Sub2", &r2, act));
-    let (c2p, p2c) = (
-        make_cross_signed_ca(&r1, &r2, act),
-        make_cross_signed_ca(&r2, &r1, act),
+    let base = (
+        vec![pki.leaf.clone(), pki.sub2.clone()],
+        vec![pki.r2.clone()],
     );
-    let rot = vec![RotatedTrustAnchor {
-        current_signs_previous: c2p.clone(),
-        previous_signs_current: p2c.clone(),
-    }];
-    let (br_r2, br_r1) = (
-        make_cross_signed_ca(&r2, &fb_root, act),
-        make_cross_signed_ca(&r1, &fb_root, act),
-    );
-    let bad_dn_br = sign_ca("WrongDN", &r2.key, &fb_root, act);
-    let n = make_csr_node("node-bridge");
-    let leaf = issue_leaf(&n.key, &sub2, act, &[TEST_SPIFFE_URI]);
-    let s_leaf = issue_leaf(&n.key, &sub1, act, &[TEST_SPIFFE_URI]);
-    let fb_att = issue_leaf(&n.key, &sub2, act, &[TEST_SPIFFE_URI, FALLBACK_SPIFFE_URI]);
-    let (sub1_der, sub_der, r2_der, fb_der) = (sub1.der, sub2.der, r2.der, fb_root.der);
-    let base = (vec![leaf.clone(), sub_der.clone()], vec![r2_der.clone()]);
 
-    let att = CertificateBundle {
-        leaf_certificate: leaf.clone(),
-        sub_ca_certificates: vec![sub_der.clone()],
-        current_trust_anchor: r2_der.clone(),
-        rotated_trust_anchors: vec![],
-    };
-    let fb_ok = mk_fb(&fb_der, br_r2.clone(), vec![]);
-    let resp = GetCertificateResponse {
-        certificate_bundle: Some(att.clone()),
-        unattested_fallback: fb_ok.clone(),
-        ..Default::default()
-    };
-
-    let r_on = fetch_mtls(true, &n.csr_der, resp.clone()).await.unwrap();
+    let r_on = fetch_mtls(true, &pki.csr, resp.clone()).await.unwrap();
     assert_eq!(
         r_on.certificate_chain,
-        vec![leaf.clone(), sub_der.clone(), br_r2.clone()]
+        vec![pki.leaf.clone(), pki.sub2.clone(), pki.br_r2.clone()]
     );
-    assert_eq!(r_on.trust_anchors, vec![r2_der.clone(), fb_der.clone()]);
-    let r_off = fetch_mtls(false, &n.csr_der, resp.clone()).await.unwrap();
+    assert_eq!(
+        r_on.trust_anchors,
+        vec![pki.r2.clone(), pki.fb_root.clone()]
+    );
+    let r_off = fetch_mtls(false, &pki.csr, resp.clone()).await.unwrap();
     assert_eq!((r_off.certificate_chain, r_off.trust_anchors), base);
 
     let (svc_on, _) = build_service_with_handler(true, move |_| Ok(resp.clone()));
     let r_fe = svc_on
         .fetch_frontend_tls_certificate(Request::new(FetchFrontendTlsCertificateRequest {
-            signed_certificate_signing_request: n.csr_der.clone(),
+            signed_certificate_signing_request: pki.csr.clone(),
         }))
         .await
         .unwrap()
         .into_inner();
     assert_eq!((r_fe.certificate_chain, r_fe.trust_anchors), base);
+}
 
-    for (b_leaf, b_sub, mid) in [
-        (leaf.clone(), sub_der, p2c),
-        (s_leaf, sub1_der, c2p.clone()),
+#[tokio::test]
+async fn test_fetch_mtls_fallback_bridge_during_rotation() {
+    let pki = bridge_pki();
+    let anchors = vec![pki.r2.clone(), pki.c2p.clone(), pki.fb_root.clone()];
+
+    // A bridge over the previous root keeps the chain linear for fallback-only peers.
+    let linear = attested_response(
+        pki.rotated(&pki.leaf, &pki.sub2),
+        mk_fb(&pki.fb_root, pki.br_r1.clone(), vec![]),
+    );
+    let r_lin = fetch_mtls(true, &pki.csr, linear).await.unwrap();
+    assert_eq!(
+        r_lin.certificate_chain,
+        vec![
+            pki.leaf.clone(),
+            pki.sub2.clone(),
+            pki.p2c.clone(),
+            pki.br_r1.clone()
+        ]
+    );
+    assert_eq!(r_lin.trust_anchors, anchors);
+    assert!(verifies_against_root(
+        &r_lin.certificate_chain,
+        &pki.fb_root
+    ));
+
+    // A straggler chain ends in `c2p`, which the current root issues, so that bridge is ignored.
+    let straggler = attested_response(
+        pki.rotated(&pki.s_leaf, &pki.sub1),
+        mk_fb(&pki.fb_root, pki.br_r1.clone(), vec![]),
+    );
+    let r_strag = fetch_mtls(true, &pki.csr, straggler).await.unwrap();
+    assert_eq!(
+        (r_strag.certificate_chain, r_strag.trust_anchors),
+        (
+            vec![pki.s_leaf.clone(), pki.sub1.clone(), pki.c2p.clone()],
+            vec![pki.r2.clone(), pki.c2p.clone()]
+        )
+    );
+
+    // Bridges over the current root, which older providers send, stay accepted.
+    for (leaf, sub, mid) in [
+        (&pki.leaf, &pki.sub2, &pki.p2c),
+        (&pki.s_leaf, &pki.sub1, &pki.c2p),
     ] {
-        let rot_b = CertificateBundle {
-            leaf_certificate: b_leaf.clone(),
-            sub_ca_certificates: vec![b_sub.clone()],
-            rotated_trust_anchors: rot.clone(),
-            ..att.clone()
-        };
-        let rot_r = GetCertificateResponse {
-            certificate_bundle: Some(rot_b),
-            unattested_fallback: fb_ok.clone(),
-            ..Default::default()
-        };
-        let r_rot = fetch_mtls(true, &n.csr_der, rot_r).await.unwrap();
-        assert_eq!(
-            r_rot.certificate_chain,
-            vec![b_leaf, b_sub, mid, br_r2.clone()]
+        let legacy = attested_response(
+            pki.rotated(leaf, sub),
+            mk_fb(&pki.fb_root, pki.br_r2.clone(), vec![]),
         );
+        let r_leg = fetch_mtls(true, &pki.csr, legacy).await.unwrap();
         assert_eq!(
-            r_rot.trust_anchors,
-            vec![r2_der.clone(), c2p.clone(), fb_der.clone()]
+            r_leg.certificate_chain,
+            vec![leaf.clone(), sub.clone(), mid.clone(), pki.br_r2.clone()]
         );
+        assert_eq!(r_leg.trust_anchors, anchors);
     }
+}
+
+#[tokio::test]
+async fn test_fetch_mtls_fallback_bridge_rejections() {
+    let pki = bridge_pki();
+    let att = pki.bundle(&pki.leaf, &pki.sub2);
+    let base = (
+        vec![pki.leaf.clone(), pki.sub2.clone()],
+        vec![pki.r2.clone()],
+    );
 
     for (br, fl) in [
         (Vec::new(), Vec::new()),
-        (br_r2.clone(), leaf.clone()),
-        (br_r1, Vec::new()),
-        (bad_dn_br, Vec::new()),
-        (tamper_der_signature(&br_r2), Vec::new()),
+        (pki.br_r2.clone(), pki.leaf.clone()),
+        (pki.br_r1.clone(), Vec::new()),
+        (pki.bad_dn_br.clone(), Vec::new()),
+        (tamper_der_signature(&pki.br_r2), Vec::new()),
     ] {
-        let ign = GetCertificateResponse {
-            certificate_bundle: Some(att.clone()),
-            unattested_fallback: mk_fb(&fb_der, br, fl),
-            ..Default::default()
-        };
-        let r_ign = fetch_mtls(true, &n.csr_der, ign).await.unwrap();
+        let ign = attested_response(att.clone(), mk_fb(&pki.fb_root, br, fl));
+        let r_ign = fetch_mtls(true, &pki.csr, ign).await.unwrap();
         assert_eq!((r_ign.certificate_chain, r_ign.trust_anchors), base);
     }
 
     let bad_att = CertificateBundle {
-        leaf_certificate: fb_att,
+        leaf_certificate: pki.fb_att.clone(),
         ..att
     };
     assert_eq!(
-        fetch_bundle(&n.csr_der, bad_att).await.unwrap_err().code(),
+        fetch_bundle(&pki.csr, bad_att).await.unwrap_err().code(),
         Code::Internal
     );
 }
@@ -653,4 +668,96 @@ fn mk_fb(anchor: &[u8], bridge: Vec<u8>, leaf: Vec<u8>) -> Option<UnattestedFall
         fallback_bridge_certificate: bridge,
         fallback_leaf_certificate: leaf,
     })
+}
+
+/// Returns whether a peer that trusts only `root_der` accepts `chain` (`[leaf, intermediates]`).
+fn verifies_against_root(chain: &[Vec<u8>], root_der: &[u8]) -> bool {
+    let root = X509::from_der(root_der).unwrap();
+    let mut store = X509StoreBuilder::new().unwrap();
+    store.add_cert(root).unwrap();
+    let store = store.build();
+    let mut untrusted = Stack::new().unwrap();
+    for der in &chain[1..] {
+        untrusted.push(X509::from_der(der).unwrap()).unwrap();
+    }
+    let leaf = X509::from_der(&chain[0]).unwrap();
+    let mut ctx = X509StoreContext::new().unwrap();
+    ctx.init(&store, &leaf, &untrusted, |c| c.verify_cert())
+        .unwrap()
+}
+
+/// PKI for the fallback bridge tests: previous root `r1` and current root `r2` with a Sub-CA and a
+/// bridge each, both rotation cross-certificates, a fallback root and leaves for one node.
+struct BridgePki {
+    csr: Vec<u8>,
+    leaf: Vec<u8>,
+    s_leaf: Vec<u8>,
+    fb_att: Vec<u8>,
+    sub1: Vec<u8>,
+    sub2: Vec<u8>,
+    r2: Vec<u8>,
+    fb_root: Vec<u8>,
+    c2p: Vec<u8>,
+    p2c: Vec<u8>,
+    br_r1: Vec<u8>,
+    br_r2: Vec<u8>,
+    bad_dn_br: Vec<u8>,
+}
+
+impl BridgePki {
+    fn bundle(&self, leaf: &[u8], sub: &[u8]) -> CertificateBundle {
+        CertificateBundle {
+            leaf_certificate: leaf.to_vec(),
+            sub_ca_certificates: vec![sub.to_vec()],
+            current_trust_anchor: self.r2.clone(),
+            rotated_trust_anchors: vec![],
+        }
+    }
+
+    fn rotated(&self, leaf: &[u8], sub: &[u8]) -> CertificateBundle {
+        CertificateBundle {
+            rotated_trust_anchors: vec![RotatedTrustAnchor {
+                current_signs_previous: self.c2p.clone(),
+                previous_signs_current: self.p2c.clone(),
+            }],
+            ..self.bundle(leaf, sub)
+        }
+    }
+}
+
+fn bridge_pki() -> BridgePki {
+    let act = active_window();
+    let (r1, r2, fb_root) = (
+        make_root_ca("Gen1", act),
+        make_root_ca("Gen2", act),
+        make_root_ca("FbRoot", act),
+    );
+    let (sub1, sub2) = (make_sub_ca("Sub1", &r1, act), make_sub_ca("Sub2", &r2, act));
+    let n = make_csr_node("node-bridge");
+    BridgePki {
+        leaf: issue_leaf(&n.key, &sub2, act, &[TEST_SPIFFE_URI]),
+        s_leaf: issue_leaf(&n.key, &sub1, act, &[TEST_SPIFFE_URI]),
+        fb_att: issue_leaf(&n.key, &sub2, act, &[TEST_SPIFFE_URI, FALLBACK_SPIFFE_URI]),
+        c2p: make_cross_signed_ca(&r1, &r2, act),
+        p2c: make_cross_signed_ca(&r2, &r1, act),
+        br_r1: make_cross_signed_ca(&r1, &fb_root, act),
+        br_r2: make_cross_signed_ca(&r2, &fb_root, act),
+        bad_dn_br: sign_ca("WrongDN", &r2.key, &fb_root, act),
+        csr: n.csr_der,
+        sub1: sub1.der,
+        sub2: sub2.der,
+        r2: r2.der,
+        fb_root: fb_root.der,
+    }
+}
+
+fn attested_response(
+    bundle: CertificateBundle,
+    unattested_fallback: Option<UnattestedFallbackBundle>,
+) -> GetCertificateResponse {
+    GetCertificateResponse {
+        certificate_bundle: Some(bundle),
+        unattested_fallback,
+        ..Default::default()
+    }
 }

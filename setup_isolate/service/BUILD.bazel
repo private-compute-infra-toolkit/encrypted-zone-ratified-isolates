@@ -55,6 +55,7 @@ rust_test(
         ":setup_isolate_lib",
         "//v1:setup_isolate_rust",
         "//v1:setup_service",
+        "@crates//:boring",
         "@crates//:prost",
         "@crates//:tokio",
         "@crates//:tokio-stream",

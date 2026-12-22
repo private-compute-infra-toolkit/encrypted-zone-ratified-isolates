@@ -129,9 +129,11 @@ message UnattestedFallbackBundle {
   bytes fallback_trust_anchor = 1;
 
   // Optional DER-encoded `CA:TRUE` bridge X.509 certificate signed by
-  // `fallback_trust_anchor` over the current attested root CA, populated when
-  // `certificate_bundle` is present so unattested peers can verify this node's
-  // attested chain up to `fallback_trust_anchor`.
+  // `fallback_trust_anchor` over the attested root CA that signs the top of the
+  // attested chain (the previous root during a rotation, otherwise the current
+  // root), populated when `certificate_bundle` is present so unattested peers
+  // can verify this node's attested chain up to `fallback_trust_anchor` along a
+  // single path.
   bytes fallback_bridge_certificate = 2;
 
   // Optional DER-encoded end-entity (`CA:FALSE`) leaf X.509 certificate signed

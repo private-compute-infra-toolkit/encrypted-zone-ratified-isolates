@@ -109,8 +109,9 @@ pub(crate) type CertChainAndAnchors = (Vec<Vec<u8>>, Vec<Vec<u8>>);
 /// 1. When `certificate_bundle` is populated, verifies the CSR signature, leaf public key
 ///    binding, and X.509 path (`leaf -> sub_ca -> current_trust_anchor`) via BoringSSL; if
 ///    `allow_unattested_fallback` is true and `unattested_fallback` is present, verifies
-///    `fallback_bridge_certificate` against `fallback_trust_anchor` and `current_trust_anchor`
-///    (logging a warning and keeping the attested chain if the bridge is invalid).
+///    `fallback_bridge_certificate` against `fallback_trust_anchor` and either the trust anchor
+///    that signs the top of the attested chain or `current_trust_anchor` (logging a warning and
+///    keeping the attested chain if the bridge is invalid).
 /// 2. When only `unattested_fallback` is populated, rejects with `FailedPrecondition` unless
 ///    `allow_unattested_fallback` is true, in which case it verifies `fallback_leaf_certificate`
 ///    against `fallback_trust_anchor` and the mandatory untrusted SPIFFE URI SAN.
@@ -148,11 +149,13 @@ pub(crate) fn process_certificate_response(
     if let Some(bundle) = cert_bundle {
         let (mut chain, mut anchors) =
             verify_certificate_bundle(&bundle, &csr_pubkey, posix_timestamp_sec)?;
-        if let (Some(fb), Some(curr)) = (
-            fallback_bundle.filter(|_| allow_unattested_fallback),
-            anchors.first(),
-        ) {
-            match verify_fallback_bridge(curr, &fb, posix_timestamp_sec) {
+        if let Some(fb) = fallback_bundle.filter(|_| allow_unattested_fallback) {
+            let verified = verify_fallback_bridge(
+                &fallback_bridge_targets(&chain, &anchors),
+                &fb,
+                posix_timestamp_sec,
+            );
+            match verified {
                 Ok((bridge, fb_root)) => {
                     // With fallback enabled, this node trusts the public-seed `fb_root` even when
                     // its attested cert is valid, so backend peer identity is not enforced.
@@ -309,8 +312,26 @@ fn verify_rotated_trust_anchors(
     Ok(active)
 }
 
+/// Returns the anchors a fallback bridge may cross-sign: the issuer of the top of `chain`, which
+/// keeps a rotated chain linear, and `current_trust_anchor`, which older providers cross-sign.
+fn fallback_bridge_targets<'a>(chain: &[X509], anchors: &'a [X509]) -> Vec<&'a X509Ref> {
+    let top_signer = chain.last().and_then(|top| {
+        let issuer = top.issuer_name().to_der().ok()?;
+        anchors.iter().find(|a| {
+            a.subject_name().to_der().is_ok_and(|s| s == issuer)
+                && a.public_key()
+                    .is_ok_and(|k| top.verify(&k).unwrap_or(false))
+        })
+    });
+    top_signer
+        .into_iter()
+        .chain(anchors.first())
+        .map(|a| a.as_ref())
+        .collect()
+}
+
 fn verify_fallback_bridge(
-    current_root: &X509Ref,
+    targets: &[&X509Ref],
     fb: &UnattestedFallbackBundle,
     posix_timestamp_sec: i64,
 ) -> Result<(X509, X509), Status> {
@@ -324,12 +345,14 @@ fn verify_fallback_bridge(
     let bridge =
         parse_x509_and_verify_bc(&fb.fallback_bridge_certificate, true, "fallback_bridge")?;
     let bridged = verify_chain(&bridge, &[], &[&fb_root], posix_timestamp_sec, EMPTY_FLAGS)?;
+    let subject = bridge.subject_name().to_der().map_err(verify_err)?;
+    let matches_target = targets
+        .iter()
+        .any(|t| same_pubkey(t, &bridge) && t.subject_name().to_der().is_ok_and(|s| s == subject));
     if bridged.len() != 2
         || bridge.subject_alt_names().is_some()
-        || !same_pubkey(current_root, &bridge)
+        || !matches_target
         || same_pubkey(&fb_root, &bridge)
-        || current_root.subject_name().to_der().map_err(verify_err)?
-            != bridge.subject_name().to_der().map_err(verify_err)?
     {
         return Err(verify_err(
             "fallback_bridge_certificate path or SPKI mismatch",
